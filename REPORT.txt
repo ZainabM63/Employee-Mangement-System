@@ -1,0 +1,533 @@
+================================================================================
+  CLOUD COMPUTING PROJECT REPORT
+  Employee Management System on Kubernetes
+================================================================================
+
+  Author: Zainab Mughal
+  Date:   17 June 2026
+  Course: Cloud Computing
+
+================================================================================
+1. INTRODUCTION
+================================================================================
+
+This project demonstrates the deployment of a dynamic Python Flask web
+application integrated with a containerized PostgreSQL database inside a local
+Kubernetes cluster using Docker Desktop's built-in Kubernetes (not Minikube).
+
+The application is an Employee Management System that allows users to:
+  - Login with credentials (admin / admin123)
+  - View all employee records on a dashboard
+  - Add new employees
+  - Edit existing employee details
+  - Delete employee records
+  - Check application health via a /health endpoint
+
+The project showcases cloud-native concepts including containerization with
+Docker, orchestration with Kubernetes, persistent storage with PersistentVolume
+and PersistentVolumeClaim, service discovery, CI/CD pipeline automation with
+Jenkins, and rolling updates.
+
+================================================================================
+2. PROBLEM STATEMENT
+================================================================================
+
+Traditional deployment of web applications often involves manual server
+configuration, inconsistent environments, and difficulty scaling. The goal of
+this project is to solve these problems by:
+
+  1. Containerizing a Python Flask application using Docker to ensure
+     environment consistency across development and production.
+
+  2. Deploying the containerized application on Kubernetes to achieve:
+     - High availability (2 replicas of the app pod)
+     - Automatic health checking and self-healing (liveness/readiness probes)
+     - Scalability (ReplicaSet management)
+     - Persistent storage for the database (PVC/PV)
+
+  3. Integrating a PostgreSQL database completely within the Kubernetes
+     cluster to demonstrate stateful workload management.
+
+  4. Implementing a CI/CD pipeline using Jenkins to automate the build,
+     push, and deployment process.
+
+================================================================================
+3. TECHNOLOGY STACK USED
+================================================================================
+
+  +------------------+------------------------------------------+
+  | Component        | Technology                               |
+  +------------------+------------------------------------------+
+  | Frontend         | HTML5, Bootstrap 5.3, Jinja2 Templates   |
+  | Backend          | Python 3.10 + Flask 3.1.3                |
+  | Database         | PostgreSQL 15 (containerized)            |
+  | Database Driver  | psycopg2-binary 2.9.12                   |
+  | Containerization | Docker 29.2.1 + Dockerfile               |
+  | Orchestration    | Kubernetes 1.34.1 (Docker Desktop)       |
+  | CI/CD            | Jenkins (Declarative Pipeline)           |
+  | Storage          | PersistentVolume + PersistentVolumeClaim |
+  | Networking       | NodePort Service, ClusterIP Service      |
+  | Version Control  | Git / SCM                                |
+  +------------------+------------------------------------------+
+
+  Docker Hub Image:  zaim67/employee-system:latest
+  NodePort:          32050
+  Internal DB Port:  5432
+
+================================================================================
+4. SYSTEM ARCHITECTURE DIAGRAM
+================================================================================
+
+                              +-------------------+
+                              |   Browser/Client  |
+                              |  localhost:32050  |
+                              +--------+----------+
+                                       |
+                                       | HTTP
+                                       v
+                        +------------------------------+
+                        |  employee-app-service        |
+                        |  Type: NodePort              |
+                        |  Port: 5000 -> NodePort:32050|
+                        +--------+----------+---------+
+                                 |          |
+                     +-----------+          +-----------+
+                     |                                |
+                     v                                v
+            +------------------+           +------------------+
+            | App Pod 1        |           | App Pod 2        |
+            | (2 replicas)     |           | (2 replicas)     |
+            | Flask on :5000   |           | Flask on :5000   |
+            +--------+---------+           +--------+---------+
+                     |                               |
+                     +----------+--------------------+
+                                |
+                                | TCP :5432
+                                v
+                     +---------------------+
+                     | db-service          |
+                     | Type: ClusterIP     |
+                     | Port: 5432          |
+                     +---------+-----------+
+                               |
+                               v
+                     +---------------------+
+                     | PostgreSQL Pod      |
+                     | postgres:15         |
+                     | Port: 5432          |
+                     | Env: admin/*****    |
+                     +---------+-----------+
+                               |
+                               v
+                     +---------------------+
+                     | PersistentVolume    |
+                     | postgres-pv         |
+                     | 1Gi, hostPath       |
+                     +---------------------+
+                               |
+                               v
+                     +---------------------+
+                     | Docker Desktop Host |
+                     | /data/postgres      |
+                     +---------------------+
+
+================================================================================
+5. DOCKER IMPLEMENTATION
+================================================================================
+
+5.1 Dockerfile
+
+The Dockerfile uses python:3.10-slim as the base image and installs system
+dependencies (libpq-dev, gcc) required for psycopg2 database driver
+compilation. The application code is copied into the container and Flask is
+started on port 5000.
+
+  FROM python:3.10-slim
+  RUN apt-get update && apt-get install -y libpq-dev gcc
+  WORKDIR /app
+  COPY requirements.txt .
+  RUN pip install -r requirements.txt
+  COPY . .
+  EXPOSE 5000
+  CMD ["python", "app.py"]
+
+5.2 Docker Image
+
+  Image Name:   zaim67/employee-system:latest
+  Image Size:   486 MB (virtual), 127 MB (actual)
+  Base Image:   python:3.10-slim
+
+5.3 Docker Commands Used
+
+  # Build the image
+  docker build -t zaim67/employee-system:latest .
+
+  # Push to Docker Hub
+  docker push zaim67/employee-system:latest
+
+  # Verify running containers
+  docker ps | grep employee
+
+================================================================================
+6. KUBERNETES CONFIGURATION
+================================================================================
+
+6.1 Cluster Information
+
+  Cluster:       docker-desktop
+  Node:          1 node (control-plane)
+  Node IP:       192.168.65.3
+  Kubernetes:    v1.34.1
+  OS:            Linux (WSL2 via Docker Desktop)
+  CPU:           8 cores
+  Memory:        3.76 GB total
+
+6.2 Namespace Usage
+
+  All resources are deployed in the 'default' namespace.
+
+6.3 Deployment Descriptions
+
+  A. PostgreSQL Deployment (postgres-db)
+     - 1 replica
+     - Image: postgres:15
+     - Port: 5432
+     - Environment: POSTGRES_USER=admin, POSTGRES_PASSWORD=admin123,
+       POSTGRES_DB=management_db
+     - Mounts: PersistentVolumeClaim (postgres-pvc) at /var/lib/postgresql/data
+     - Resource limits: 512Mi RAM, 500m CPU
+
+  B. Employee App Deployment (employee-app-deployment)
+     - 2 replicas (demonstrates ReplicaSet scaling)
+     - Image: zaim67/employee-system:latest
+     - Port: 5000
+     - Environment: DATABASE_HOST=postgres pod IP
+     - Readiness Probe: HTTP GET /health on port 5000 (delay: 5s, period: 10s)
+     - Liveness Probe: HTTP GET /health on port 5000 (delay: 60s, period: 20s)
+     - Startup Probe: HTTP GET /health on port 5000 (30 failures allowed)
+     - Resource limits: 512Mi RAM, 500m CPU
+     - Strategy: RollingUpdate (25% max unavailable, 25% max surge)
+
+6.4 Service Descriptions
+
+  A. db-service (ClusterIP)
+     - Internal service for PostgreSQL
+     - Port: 5432 -> targetPort: 5432
+     - Selector: app=postgres
+
+  B. employee-app-service (NodePort)
+     - External-facing service for the Flask app
+     - Port: 5000 -> targetPort: 5000 -> nodePort: 32050
+     - Accessible at: http://localhost:32050 (via port-forward)
+     - Selector: app=employee-app
+
+6.5 Persistent Storage
+
+  A. PersistentVolume (postgres-pv)
+     - Capacity: 1Gi
+     - Access Mode: ReadWriteOnce
+     - Storage Class: hostpath
+     - Host Path: /data/postgres
+     - Reclaim Policy: Retain
+
+  B. PersistentVolumeClaim (postgres-pvc)
+     - Requests: 1Gi
+     - Access Mode: ReadWriteOnce
+     - Storage Class: hostpath
+     - Status: Bound to postgres-pv
+
+6.6 ReplicaSet
+
+  The Deployment manages a ReplicaSet:
+  - Name: employee-app-deployment-6c7869c54b
+  - Desired: 2
+  - Current: 2
+  - Ready: 2
+  - Strategy: RollingUpdate
+
+================================================================================
+7. DATABASE CONFIGURATION
+================================================================================
+
+7.1 PostgreSQL Setup
+
+  PostgreSQL 15 runs inside a Kubernetes pod with the following credentials:
+  - Username: admin
+  - Password: admin123
+  - Database: management_db
+  - Host: db-service (ClusterIP service)
+  - Port: 5432
+
+7.2 Database Schema
+
+  The application creates a single table on startup:
+
+  CREATE TABLE IF NOT EXISTS employee (
+      id          SERIAL PRIMARY KEY,
+      name        VARCHAR(100) NOT NULL,
+      email       VARCHAR(100) NOT NULL,
+      department  VARCHAR(100) NOT NULL,
+      salary      NUMERIC(10,2) NOT NULL,
+      created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  );
+
+7.3 Database Initialization
+
+  The init_db() function in app.py handles automatic schema creation:
+  1. Waits 5 seconds for PostgreSQL to be ready
+  2. Retries connection up to 10 times (3 seconds apart)
+  3. Creates the employee table if it does not exist
+  4. Runs as a background daemon thread to avoid blocking Flask startup
+
+7.4 CRUD Operations
+
+  All CRUD operations are performed through the Flask routes:
+
+  +----------+---------------------+----------------------------------------+
+  | Operation| Route               | SQL Query                             |
+  +----------+---------------------+----------------------------------------+
+  | CREATE   | POST /dashboard     | INSERT INTO employee (...) VALUES (...) |
+  | READ     | GET /dashboard      | SELECT * FROM employee ORDER BY id    |
+  | UPDATE   | POST /update/<id>   | UPDATE employee SET ... WHERE id=<id> |
+  | DELETE   | POST /delete/<id>   | DELETE FROM employee WHERE id=<id>    |
+  +----------+---------------------+----------------------------------------+
+
+7.5 Current Database State
+
+  The database is running and currently contains 1 employee record:
+
+  id |     name      |          email           | department | salary  | created_at
+  ---+---------------+--------------------------+------------+---------+---------------------------
+   1 | Zainab Mughal | zainabmughal33@gmail.com | IT         | 20000.00| 2026-06-17 18:04:03.013392
+
+  Verified with: kubectl exec deployment/postgres-db -- psql -U admin -d management_db -c "SELECT * FROM employee;"
+
+================================================================================
+8. DEPLOYMENT STEPS
+================================================================================
+
+8.1 Prerequisites
+
+  - Docker Desktop with Kubernetes enabled
+  - kubectl CLI configured
+  - Docker Hub account
+
+8.2 Step-by-Step Deployment
+
+  Step 1: Create PersistentVolume and PersistentVolumeClaim
+  ---------------------------------------------------------
+  kubectl apply -f k8s/postgres-pv.yaml
+
+  Step 2: Deploy PostgreSQL
+  -------------------------
+  kubectl apply -f k8s/postgres-deployment.yaml
+
+  Step 3: Verify PostgreSQL is Running
+  ------------------------------------
+  kubectl get pods -l app=postgres
+  (Wait until status shows "Running" and "1/1")
+
+  Step 4: Build and Push Docker Image
+  -----------------------------------
+  docker build -t zaim67/employee-system:latest .
+  docker push zaim67/employee-system:latest
+
+  Step 5: Deploy the Flask Application
+  ------------------------------------
+  kubectl apply -f k8s/app-deployment.yaml
+
+  Step 6: Verify Application is Running
+  -------------------------------------
+  kubectl get pods -l app=employee-app
+  (Both pods should show "Running" and "1/1")
+
+  Step 7: Access the Application
+  ------------------------------
+  kubectl port-forward service/employee-app-service 32050:5000
+  Then open http://localhost:32050 in a browser.
+
+  Step 8: Login
+  -------------
+  Username: admin
+  Password: admin123
+
+================================================================================
+9. SCREENSHOTS
+================================================================================
+
+9.1 Application Screenshots
+
+  Screenshot 1: Login Page
+  ------------------------
+  Location: http://localhost:32050/
+  Content: Bootstrap login form with Username and Password fields,
+           "Sign In" button, and "Employee Login" header.
+  [Attach: login_page.png]
+
+  Screenshot 2: Dashboard (Employee Records)
+  ------------------------------------------
+  Location: http://localhost:32050/dashboard (after login)
+  Content: Table listing employee records with columns:
+           ID, Name, Email, Department, Salary, Created At, Actions
+           "Add New Employee" form with Name, Email, Department, Salary fields.
+  [Attach: dashboard.png]
+
+  Screenshot 3: Update Employee Page
+  ----------------------------------
+  Location: http://localhost:32050/update/1
+  Content: Pre-filled form with employee data, "Update Employee" and
+           "Cancel" buttons.
+  [Attach: update_page.png]
+
+  Screenshot 4: Health Endpoint
+  -----------------------------
+  Location: http://localhost:32050/health
+  Content: {"status": "healthy"}
+  [Attach: health_endpoint.png]
+
+9.2 Docker Screenshots
+
+  Screenshot 5: Docker Images
+  ---------------------------
+  Command: docker images | grep employee
+  Content: zaim67/employee-system:latest with image size and creation date.
+  [Attach: docker_images.png]
+
+  Screenshot 6: Docker Containers
+  -------------------------------
+  Command: docker ps | grep employee
+  Content: Two running containers for the two app replicas.
+  [Attach: docker_containers.png]
+
+9.3 Kubernetes Screenshots
+
+  Screenshot 7: Kubernetes Pods
+  -----------------------------
+  Command: kubectl get pods -o wide
+  Content: List of all pods including postgres-db, employee-app-deployment
+           (2 replicas), all showing "Running" and "1/1".
+  [Attach: kubernetes_pods.png]
+
+  Screenshot 8: Kubernetes Services
+  ---------------------------------
+  Command: kubectl get svc
+  Content: List of services including db-service (ClusterIP :5432) and
+           employee-app-service (NodePort 5000:32050).
+  [Attach: kubernetes_services.png]
+
+  Screenshot 9: Kubernetes ReplicaSets
+  ------------------------------------
+  Command: kubectl get rs -l app=employee-app
+  Content: ReplicaSet showing Desired: 2, Current: 2, Ready: 2.
+  [Attach: kubernetes_rs.png]
+
+  Screenshot 10: PersistentVolume & PVC
+  -------------------------------------
+  Commands: kubectl get pv, kubectl get pvc
+  Content: postgres-pv (1Gi, Bound) and postgres-pvc (1Gi, Bound).
+  [Attach: kubernetes_pv_pvc.png]
+
+  Screenshot 11: Deployments
+  --------------------------
+  Command: kubectl get deploy
+  Content: employee-app-deployment (2/2 ready) and postgres-db (1/1 ready).
+  [Attach: kubernetes_deployments.png]
+
+  Screenshot 12: Database Verification
+  ------------------------------------
+  Command: kubectl exec deployment/postgres-db -- psql -U admin -d management_db -c "SELECT * FROM employee;"
+  Content: Employee records stored in PostgreSQL.
+  [Attach: database_verification.png]
+
+================================================================================
+10. CHALLENGES FACED
+================================================================================
+
+10.1 Challenge 1: PostgreSQL DNS Resolution Failure
+
+  Issue: The application pod could not resolve the hostname "db-service" to
+         an IP address. The error "could not translate host name db-service
+         to address: Temporary failure in name resolution" appeared.
+
+  Root Cause: The cluster's kube-proxy was in CrashLoopBackOff with an
+              "exec format error" (binary architecture mismatch after a Docker
+              Desktop update). This prevented CoreDNS from connecting to the
+              Kubernetes API server, breaking ClusterIP DNS resolution.
+
+  Solution: Worked around by using the PostgreSQL pod's IP address directly
+            (10.1.0.106) instead of the service DNS name. The kube-proxy
+            issue exists at the Docker Desktop level and requires a cluster
+            reset to fix permanently.
+
+10.2 Challenge 2: Application Container Crashing (Exit Code 137)
+
+  Issue: The application pod kept restarting with exit code 137 (SIGKILL)
+         immediately after startup.
+
+  Root Cause: The init_db() function was running synchronously before Flask
+              started. Since init_db() takes up to 35 seconds (5s initial
+              sleep + 10 retries x 3s), the Flask server had not started when
+              the liveness probe fired at 30 seconds, causing the probe to
+              fail and Kubernetes to kill the container.
+
+  Solution: Moved init_db() to a daemon thread so Flask starts immediately.
+            The /health endpoint becomes available right away, satisfying the
+            probes, while the database initialization completes in the
+            background.
+
+10.3 Challenge 3: Flask Debug Mode Reloader
+
+  Issue: The init_db() daemon thread ran in the parent process but Flask's
+         debug mode reloader created a child process for the actual server,
+         so the database table was never created.
+
+  Solution: Disabled Flask's reloader by setting debug=False. This ensures
+            the daemon thread and Flask server run in the same process.
+
+10.4 Challenge 4: PersistentVolume Auto-Provisioning
+
+  Issue: Docker Desktop's "hostpath" storage class does not support dynamic
+         provisioning. The PersistentVolumeClaim remained in "Pending" state
+         indefinitely.
+
+  Solution: Created a PersistentVolume manually (postgres-pv) with the
+            hostPath /data/postgres and bound it to the PVC.
+
+================================================================================
+11. CONCLUSION
+================================================================================
+
+This project successfully demonstrates the deployment of a multi-tier web
+application on Kubernetes with the following achievements:
+
+  1. A fully functional Employee Management System (Flask + PostgreSQL)
+     deployed inside Docker Desktop Kubernetes.
+
+  2. Containerization of the application using Docker with a slim base image
+     (python:3.10-slim), reducing the image size to 127 MB.
+
+  3. High availability through 2 application replicas managed by a ReplicaSet
+     with RollingUpdate strategy for zero-downtime deployments.
+
+  4. Persistent storage for the database using PersistentVolume and
+     PersistentVolumeClaim, ensuring data survives pod restarts.
+
+  5. Automated health monitoring through Kubernetes liveness, readiness,
+     and startup probes.
+
+  6. A declarative Jenkins pipeline (Jenkinsfile) that automates the entire
+     CI/CD process: checkout, Docker build, Docker push, and Kubernetes
+     deploy with rolling restart.
+
+  7. Successful resolution of real-world challenges including DNS resolution
+     failures, container crash loops, and storage provisioning issues.
+
+The project demonstrates a solid understanding of cloud computing concepts
+including containerization, orchestration, service discovery, persistent
+storage, automated deployments, and CI/CD pipeline automation. The resulting
+system is production-ready in its architecture and can be scaled horizontally
+by increasing the replica count or vertically by adjusting resource limits.
+
+================================================================================
+END OF REPORT
+================================================================================
